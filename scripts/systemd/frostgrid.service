@@ -1,0 +1,14 @@
+[Unit]
+Description=Frostgrid Application Stack
+Wants=frostgrid-postgres.service frostgrid-valkey.service frostgrid-action-runner.service frostgrid-backend.service frostgrid-celery.service frostgrid-frontend.service frostgrid-eda.service
+After=frostgrid-postgres.service frostgrid-valkey.service frostgrid-action-runner.service frostgrid-backend.service frostgrid-celery.service frostgrid-frontend.service frostgrid-eda.service
+RequiresMountsFor=/opt/frostgrid
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecReload=/bin/true
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,17 @@
+[Unit]
+Description=Frostgrid Valkey Container
+After=frostgrid-postgres.service
+RequiresMountsFor=/opt/frostgrid
+
+[Service]
+KillMode=process
+Environment=PODMAN_SYSTEMD_UNIT=%n
+Restart=on-failure
+TimeoutStopSec=70
+ExecStart=/usr/bin/podman start frostgrid-valkey
+ExecStop=/usr/bin/podman stop -t 10 frostgrid-valkey
+Type=oneshot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target

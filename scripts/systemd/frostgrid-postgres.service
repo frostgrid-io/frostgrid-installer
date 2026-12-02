@@ -1,0 +1,16 @@
+[Unit]
+Description=Frostgrid PostgreSQL Container
+RequiresMountsFor=/opt/frostgrid
+
+[Service]
+KillMode=process
+Environment=PODMAN_SYSTEMD_UNIT=%n
+Restart=on-failure
+TimeoutStopSec=70
+ExecStart=/usr/bin/podman start frostgrid-postgres
+ExecStop=/usr/bin/podman stop -t 10 frostgrid-postgres
+Type=oneshot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target

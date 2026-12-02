@@ -1,0 +1,17 @@
+[Unit]
+Description=Frostgrid Event-Driven Automation Supervisor Container
+After=frostgrid-postgres.service frostgrid-valkey.service frostgrid-backend.service
+RequiresMountsFor=/opt/frostgrid
+
+[Service]
+KillMode=process
+Environment=PODMAN_SYSTEMD_UNIT=%n
+Restart=on-failure
+TimeoutStopSec=70
+ExecStart=/usr/bin/podman start frostgrid-eda
+ExecStop=/usr/bin/podman stop -t 10 frostgrid-eda
+Type=oneshot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target

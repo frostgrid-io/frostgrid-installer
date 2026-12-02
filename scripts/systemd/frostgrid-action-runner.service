@@ -1,0 +1,15 @@
+[Unit]
+Description=Frostgrid Action Runner Container
+RequiresMountsFor=/opt/frostgrid
+
+[Service]
+Environment=PODMAN_SYSTEMD_UNIT=%n
+Restart=on-failure
+TimeoutStopSec=70
+ExecStart=/usr/bin/podman start frostgrid-action-runner
+ExecStop=/usr/bin/podman stop -t 10 frostgrid-action-runner
+Type=oneshot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target
