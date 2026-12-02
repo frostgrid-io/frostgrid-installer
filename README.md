@@ -39,11 +39,12 @@ The answer must be `Verified OK`. On any other answer, do not unpack the archive
 ```bash
 tar xzf frostgrid-installer-<version>.tar.gz
 cd frostgrid-installer-<version>/scripts
-sudo ./install.sh --version <version>
+sudo ./install.sh
 ```
 
 - **Run it from the `scripts` folder.** The installer finds its configuration files relative to that folder.
-- **Always give `--version`.** Without it the installer takes the tag `latest`, and a host installed that way cannot later be updated to a named version: the update cannot tell whether that would be a step back.
+- **The version.** Each installer installs its own version: the one in its file `VERSION`, which is also in the archive's name. It checks that the registry has that version before it pulls anything. `--version <version>` names another one, but the scripts and service files are still those of this installer, so take the installer of the version you want instead.
+- **If the installer stops,** it says why. Up to the point where it pulls the images, fix what it names and run it again. If it stopped later, after containers were made, clear them first with `sudo ./manage.sh cleanup`, answering yes to both questions, and then run it again: the second question empties the database, which a new run sets up afresh.
 - **The registry login.** The images are private, so the installer needs your username and token. Run from a terminal, it asks for them. There are two ways to install without that prompt, for example from a script.
 
   Hand them over in two variables:
@@ -51,7 +52,7 @@ sudo ./install.sh --version <version>
   ```bash
   read -rsp 'Token: ' REGISTRY_PASSWORD; echo
   export REGISTRY_PASSWORD REGISTRY_USER='<username>'
-  sudo --preserve-env=REGISTRY_USER,REGISTRY_PASSWORD ./install.sh --version <version>
+  sudo --preserve-env=REGISTRY_USER,REGISTRY_PASSWORD ./install.sh
   ```
 
   The first line reads the token without showing it, so it is in no shell history. `sudo` drops exported variables unless it is told to keep them, which is what `--preserve-env` does. A token written on the `sudo` line itself would work too, but every user of the host could read it in the process list while the installer runs.
@@ -60,11 +61,11 @@ sudo ./install.sh --version <version>
 
   ```bash
   sudo podman login registry.gitlab.com
-  sudo ./install.sh --version <version>
+  sudo ./install.sh
   ```
 
   With no login and no terminal to ask on, or if the registry refuses the username and token, the installer stops before it pulls anything.
-- **Behind a proxy,** give it the same way: `sudo https_proxy=http://<proxy>:<port> ./install.sh --version <version>`. It is used for the downloads only and is not passed into the Frostgrid containers.
+- **Behind a proxy,** give it the same way: `sudo https_proxy=http://<proxy>:<port> ./install.sh`. It is used for the downloads only and is not passed into the Frostgrid containers.
 
 When the installer finishes it prints the address, `https://<host>:8443`. The certificate is self-signed, so the browser warns on the first visit.
 
@@ -78,10 +79,10 @@ Each version has its own installer archive, and an update uses the scripts and s
    ```bash
    tar xzf frostgrid-installer-<new version>.tar.gz
    cd frostgrid-installer-<new version>/scripts
-   sudo ./manage.sh update --version <new version>
+   sudo ./manage.sh update
    ```
 
-Before it stops anything, the update prints the registry it will use, checks the login and checks that every image of that version is there. If one of these fails, Frostgrid keeps running as it was. The new version must be higher than the installed one. The database is backed up to `/opt/frostgrid/backups` before its container is replaced.
+The update takes the host to the version of the installer it is run from. Before it stops anything, it prints the registry it will use, checks the login and checks that every image of that version is there. If one of these fails, Frostgrid keeps running as it was. The new version must be higher than the installed one. The database is backed up to `/opt/frostgrid/backups` before its container is replaced.
 
 The login stored at install time is used again, so an update normally asks for nothing.
 
@@ -94,7 +95,7 @@ Give the new token once, with the update:
 ```bash
 read -rsp 'New token: ' REGISTRY_PASSWORD; echo
 export REGISTRY_PASSWORD REGISTRY_USER='<username>'
-sudo --preserve-env=REGISTRY_USER,REGISTRY_PASSWORD ./manage.sh update --version <version>
+sudo --preserve-env=REGISTRY_USER,REGISTRY_PASSWORD ./manage.sh update
 ```
 
 A username and token given this way replace the stored login. If the registry refuses them, the update stops and nothing on the host has changed.
@@ -113,7 +114,7 @@ FROSTGRID_REGISTRY=registry.example.internal:5050/mirror/frostgrid
 FROSTGRID_REGISTRY_TLS_VERIFY=false
 ```
 
-- **At install,** give them on the `sudo` line: `sudo FROSTGRID_REGISTRY=... FROSTGRID_REGISTRY_TLS_VERIFY=false ./install.sh --version <version>`. The installer writes them to `/opt/frostgrid/configs/env.production`, and every later update reads them there.
+- **At install,** give them on the `sudo` line: `sudo FROSTGRID_REGISTRY=... FROSTGRID_REGISTRY_TLS_VERIFY=false ./install.sh`. The installer writes them to `/opt/frostgrid/configs/env.production`, and every later update reads them there.
 - **On a host that is already installed,** add the two lines to `/opt/frostgrid/configs/env.production` before the next update.
 
 A value given on the command line wins over the line in `env.production`.

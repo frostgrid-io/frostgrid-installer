@@ -448,7 +448,8 @@ usage_update() {
 Usage: $0 update [--version <tag>]
 
 Options:
-  -v, --version <tag>   Update to the specified image tag (default: latest)
+  -v, --version <tag>   Update to that version (default: this installer's own;
+                        "latest" where it has none)
   -h, --help            Show this help message
 
 Environment:
@@ -655,8 +656,11 @@ check_update_images() {
     for name in frostgrid-backend frostgrid-frontend frostgrid-celery frostgrid-action-runner frostgrid-valkey frostgrid-postgres; do
         tags=$(podman search "${REGISTRY_TLS_ARGS[@]}" --list-tags --limit 5000 --format '{{.Tag}}' "$REGISTRY/$name") \
             || die "Cannot read $name from the registry. Check the login. Nothing was stopped."
-        grep -qxF "$IMAGE_VERSION" <<<"$tags" \
-            || die "$name:$IMAGE_VERSION is not in the registry. Check that this version was pushed. Nothing was stopped."
+        grep -qxF "$IMAGE_VERSION" <<<"$tags" && continue
+        if [ "${VERSION_GIVEN:-0}" = 1 ] || [ -n "${INSTALLER_VERSION:-}" ]; then
+            die "$name:$IMAGE_VERSION is not in the registry. Check that this version was pushed. Nothing was stopped."
+        fi
+        die "No --version was given and this installer has none of its own, so the update asked for '$IMAGE_VERSION', and the registry has no such $name. Name the version: $0 update --version <version>. Nothing was stopped."
     done
 }
 
@@ -839,9 +843,24 @@ get_current_backend_version() {
     echo "$tag"
 }
 
+# The version this installer belongs to (keep in sync with install.sh): the file
+# VERSION beside the scripts folder, which a release stamps with its tag. Empty in
+# a checkout that is no release: its file still holds the placeholder.
+installer_version() {
+    local file stamp
+    file="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../VERSION"
+    [ -f "$file" ] || return 0
+    stamp="$(head -n 1 "$file" | tr -d '[:space:]')"
+    is_numeric_version "$stamp" && printf '%s' "${stamp#[vV]}"
+    return 0
+}
+
 parse_update_version_args() {
-    # Parses args after 'update' and sets IMAGE_VERSION (default: latest).
-    IMAGE_VERSION="latest"
+    # Parses args after 'update' and sets IMAGE_VERSION. With none named it is
+    # this installer's own version, and "latest" where it has none.
+    INSTALLER_VERSION="$(installer_version)"
+    IMAGE_VERSION="${INSTALLER_VERSION:-latest}"
+    VERSION_GIVEN=0
     local positional_version=""
 
     while [ $# -gt 0 ]; do
@@ -854,10 +873,12 @@ parse_update_version_args() {
                 shift
                 [ -n "${1:-}" ] || die "--version requires a value"
                 IMAGE_VERSION="$1"
+                VERSION_GIVEN=1
                 ;;
             --version=*)
                 IMAGE_VERSION="${1#*=}"
                 [ -n "$IMAGE_VERSION" ] || die "--version requires a value"
+                VERSION_GIVEN=1
                 ;;
             --)
                 shift
@@ -878,10 +899,11 @@ parse_update_version_args() {
     done
 
     if [ -n "$positional_version" ]; then
-        if [ "$IMAGE_VERSION" != "latest" ]; then
+        if [ "$VERSION_GIVEN" = 1 ]; then
             die "Version specified twice (both --version and positional): $positional_version"
         fi
         IMAGE_VERSION="$positional_version"
+        VERSION_GIVEN=1
     fi
 
     [ -n "$IMAGE_VERSION" ] || die "Empty version is not allowed"

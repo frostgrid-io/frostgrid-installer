@@ -10,7 +10,29 @@ DEPLOYMENT_DIR="/opt/frostgrid"
 # Registry the images come from when nothing else names one (keep in sync with
 # manage.sh). FROSTGRID_REGISTRY, in the shell or in env.production, names another.
 DEFAULT_REGISTRY="registry.gitlab.com/frostgrid/frostgrid"
-IMAGE_VERSION="latest"
+# The version this installer belongs to (keep in sync with manage.sh): the file
+# VERSION beside the scripts folder, which a release stamps with its tag. It is
+# what gets installed when --version names no other. Empty in a checkout that is
+# no release: its file still holds the placeholder.
+installer_version() {
+    local file stamp
+    file="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../VERSION"
+    [ -f "$file" ] || return 0
+    stamp="$(head -n 1 "$file" | tr -d '[:space:]')"
+    [[ "$stamp" =~ ^[0-9]+([.][0-9]+)*$ ]] && printf '%s' "$stamp"
+    return 0
+}
+INSTALLER_VERSION="$(installer_version)"
+# With no version of its own the installer asks for "latest", which a registry
+# that holds only releases does not have.
+IMAGE_VERSION="${INSTALLER_VERSION:-latest}"
+# 1 once --version named one.
+VERSION_GIVEN=0
+if [ -n "$INSTALLER_VERSION" ]; then
+    DEFAULT_VERSION_NOTE="$INSTALLER_VERSION, this installer's own"
+else
+    DEFAULT_VERSION_NOTE="latest: this installer has no version of its own"
+fi
 EDA_RULEBOOK_IMAGE_VERSION="v1.3.2"
 EDA_RULEBOOK_IMAGE_REPO="frostgrid-eda-rulebook"
 # Database start commands (keep in sync with manage.sh): listen only on the
@@ -235,6 +257,44 @@ ensure_registry_login() {
     return 1
 }
 
+# The images no install can do without (keep in sync with check_update_images in
+# manage.sh).
+REQUIRED_IMAGES=(frostgrid-backend frostgrid-frontend frostgrid-celery frostgrid-action-runner frostgrid-valkey frostgrid-postgres)
+
+# Stops before anything is pulled, and before any container or database exists,
+# if the registry does not hold every required image in the version asked for.
+# Each missing image used to be a warning only, and the install went on until it
+# failed after the database was already set up.
+check_install_images() {
+    local name tags newest
+    for name in "${REQUIRED_IMAGES[@]}"; do
+        if ! tags=$(podman search "${REGISTRY_TLS_ARGS[@]}" --list-tags --limit 5000 --format '{{.Tag}}' "$REGISTRY/$name"); then
+            log_error "Cannot read $name from $REGISTRY. Check the registry login. Nothing was pulled."
+            exit 1
+        fi
+        grep -qxF "$IMAGE_VERSION" <<<"$tags" && continue
+
+        if [ "$VERSION_GIVEN" = 1 ] || [ -n "$INSTALLER_VERSION" ]; then
+            log_error "$name:$IMAGE_VERSION is not in $REGISTRY. Nothing was pulled."
+        else
+            log_error "No --version was given and this installer has none of its own, so it asked for '$IMAGE_VERSION', and $REGISTRY has no such $name. Nothing was pulled."
+        fi
+        newest="$(grep -E '^[0-9]+([.][0-9]+)*$' <<<"$tags" | sort -V | tail -1)"
+        if [ -n "$newest" ]; then
+            log_info "Versions there: $(grep -E '^[0-9]+([.][0-9]+)*$' <<<"$tags" | sort -V | tail -5 | tr '\n' ' ')"
+            log_info "Run the installer again with one of them: sudo ./install.sh --version $newest"
+        fi
+        exit 1
+    done
+}
+
+# A required image that cannot be pulled ends the install here, before any
+# container exists, so the installer can simply be run again.
+stop_without_image() {
+    log_error "Could not pull $1:$IMAGE_VERSION from $REGISTRY (Podman's reason is above). No container was made: run the installer again."
+    exit 1
+}
+
 # uid:gid of <user> inside <image>: postgres is 70:70 on Alpine and 999:999 on
 # Debian, so ownership and --user always follow the image that runs.
 image_user_ids() {
@@ -278,7 +338,8 @@ usage() {
 Usage: sudo ./install.sh [--version <tag>]
 
 Options:
-  -v, --version <tag>   Install/pull the specified image tag (default: latest)
+  -v, --version <tag>   Install that version
+                        (default: $DEFAULT_VERSION_NOTE)
   -h, --help            Show this help message
 
 Environment:
@@ -289,7 +350,6 @@ Environment:
 Examples:
   sudo ./install.sh
   sudo ./install.sh --version 1.2.3
-  sudo ./install.sh --version=1.2.3
 EOF
 }
 
@@ -308,6 +368,7 @@ parse_version_args() {
                     exit 2
                 fi
                 IMAGE_VERSION="$1"
+                VERSION_GIVEN=1
                 ;;
             --version=*)
                 IMAGE_VERSION="${1#*=}"
@@ -316,6 +377,7 @@ parse_version_args() {
                     usage >&2
                     exit 2
                 fi
+                VERSION_GIVEN=1
                 ;;
             *)
                 echo "Error: Unknown argument: $1" >&2
@@ -703,6 +765,13 @@ detect_os
 
 resolve_registry
 log_info "Registry: $REGISTRY"
+if [ "$VERSION_GIVEN" = 1 ]; then
+    log_info "Version: $IMAGE_VERSION"
+elif [ -n "$INSTALLER_VERSION" ]; then
+    log_info "Version: $IMAGE_VERSION (this installer's own)"
+else
+    log_info "Version: $IMAGE_VERSION (no --version was given, and this installer has none of its own)"
+fi
 
 # Create application user and directory structure
 setup_user_and_directories() {
@@ -770,7 +839,17 @@ setup_user_and_directories() {
     
     # Set permissions
     log_info "Setting directory permissions..."
-    chown -R frostgrid:frostgrid $DEPLOYMENT_DIR
+    # Not the whole tree. Under four folders the owner of a file is an id inside
+    # a container: the image storage (.local), the database volumes, the action
+    # venvs and the runner's folders. On a host installed before, a recursive
+    # chown there hands every file of every stored image to one owner, and those
+    # images then fail to start or run with the wrong users. The steps further
+    # down give these four their owners.
+    find "$DEPLOYMENT_DIR" -xdev \
+        \( -path "$DEPLOYMENT_DIR/.local" -o -path "$DEPLOYMENT_DIR/volumes" \
+           -o -path "$DEPLOYMENT_DIR/action_venvs" -o -path "$DEPLOYMENT_DIR/run" \) -prune \
+        -o -exec chown -h frostgrid:frostgrid {} +
+    chown frostgrid:frostgrid "$DEPLOYMENT_DIR/volumes"
     # Shared runtime directories must be writable from hardened containers
     # (root user with CAP_DAC_OVERRIDE dropped).
     chown -R frostgrid:root $DEPLOYMENT_DIR/shared
@@ -1031,14 +1110,15 @@ pull_images() {
             exit 1
         fi
         
+        check_install_images
+
         log_info "Pulling images from GitLab registry..."
-        # Try to pull all custom images from registry
         log_info "Pulling frostgrid-backend..."
         if podman pull "${REGISTRY_TLS_ARGS[@]}" $REGISTRY/frostgrid-backend:$IMAGE_VERSION; then
             podman tag $REGISTRY/frostgrid-backend:$IMAGE_VERSION frostgrid-backend:$IMAGE_VERSION
             log_success "frostgrid-backend pulled and tagged successfully"
         else
-            log_warning "Could not pull frostgrid-backend from registry"
+            stop_without_image frostgrid-backend
         fi
         
         log_info "Pulling frostgrid-frontend..."
@@ -1046,7 +1126,7 @@ pull_images() {
             podman tag $REGISTRY/frostgrid-frontend:$IMAGE_VERSION frostgrid-frontend:$IMAGE_VERSION
             log_success "frostgrid-frontend pulled and tagged successfully"
         else
-            log_warning "Could not pull frostgrid-frontend from registry"
+            stop_without_image frostgrid-frontend
         fi
         
         log_info "Pulling frostgrid-celery..."
@@ -1054,7 +1134,7 @@ pull_images() {
             podman tag $REGISTRY/frostgrid-celery:$IMAGE_VERSION frostgrid-celery:$IMAGE_VERSION
             log_success "frostgrid-celery pulled and tagged successfully"
         else
-            log_warning "Could not pull frostgrid-celery from registry"
+            stop_without_image frostgrid-celery
         fi
 
         log_info "Pulling frostgrid-action-runner..."
@@ -1062,7 +1142,7 @@ pull_images() {
             podman tag $REGISTRY/frostgrid-action-runner:$IMAGE_VERSION frostgrid-action-runner:$IMAGE_VERSION
             log_success "frostgrid-action-runner pulled and tagged successfully"
         else
-            log_warning "Could not pull frostgrid-action-runner from registry"
+            stop_without_image frostgrid-action-runner
         fi
 
         log_info "Pulling frostgrid-eda..."
@@ -1081,32 +1161,24 @@ pull_images() {
             log_warning "Could not pull $EDA_RULEBOOK_IMAGE_REPO from registry; rulebook activations will not start until it is pulled"
         fi
 
-        # Pull base images from GitLab registry (faster than docker.io)
-        log_info "Pulling base images from GitLab registry..."
+        # Valkey and Postgres are Frostgrid's own images too. A stock image from
+        # Docker Hub is no stand-in: it is not the one the release was tested with.
+        log_info "Pulling frostgrid-valkey..."
         if podman pull "${REGISTRY_TLS_ARGS[@]}" $REGISTRY/frostgrid-valkey:$IMAGE_VERSION; then
             podman tag $REGISTRY/frostgrid-valkey:$IMAGE_VERSION frostgrid-valkey:$IMAGE_VERSION
             log_success "frostgrid-valkey pulled and tagged successfully"
         else
-            log_warning "Could not pull frostgrid-valkey from registry, falling back to docker.io"
-            podman pull --platform linux/amd64 docker.io/valkey/valkey:8.1-trixie || true
-            podman tag docker.io/valkey/valkey:8.1-trixie frostgrid-valkey:$IMAGE_VERSION 2>/dev/null || true
+            stop_without_image frostgrid-valkey
         fi
-        
+
+        log_info "Pulling frostgrid-postgres..."
         if podman pull "${REGISTRY_TLS_ARGS[@]}" $REGISTRY/frostgrid-postgres:$IMAGE_VERSION; then
             podman tag $REGISTRY/frostgrid-postgres:$IMAGE_VERSION frostgrid-postgres:$IMAGE_VERSION
             log_success "frostgrid-postgres pulled and tagged successfully"
         else
-            log_warning "Could not pull frostgrid-postgres from registry, falling back to docker.io"
-            podman pull --platform linux/amd64 docker.io/postgres:17-trixie || true
-            podman tag docker.io/postgres:17-trixie frostgrid-postgres:$IMAGE_VERSION 2>/dev/null || true
+            stop_without_image frostgrid-postgres
         fi
-        
-        # Commented out: Original docker.io pulls (slow)
-        # podman pull --platform linux/amd64 docker.io/valkey/valkey:8.1-trixie || true
-        # podman tag docker.io/valkey/valkey:8.1-trixie frostgrid-valkey:$IMAGE_VERSION 2>/dev/null || true
-        # podman pull --platform linux/amd64 docker.io/postgres:17-trixie || true
-        # podman tag docker.io/postgres:17-trixie frostgrid-postgres:$IMAGE_VERSION 2>/dev/null || true
-        
+
         log_success "Image pulling completed"
     else
         log_error "Podman not found, cannot pull images"
@@ -1312,8 +1384,9 @@ EOF
     if podman images --format "{{.Repository}}:{{.Tag}}" | grep "frostgrid-postgres:$IMAGE_VERSION" >/dev/null; then
         POSTGRES_IMAGE="frostgrid-postgres:$IMAGE_VERSION"
     else
-        log_warning "frostgrid-postgres:$IMAGE_VERSION not found, using docker.io/postgres:17-trixie"
-        POSTGRES_IMAGE="docker.io/postgres:17-trixie"
+        log_error "frostgrid-postgres:$IMAGE_VERSION not found and no fallback available"
+        log_info "Check that version $IMAGE_VERSION exists in $REGISTRY and that the registry login can read it."
+        exit 1
     fi
     
     # Ensure PostgreSQL volume permissions are correct before container creation
@@ -1349,8 +1422,9 @@ EOF
     if podman images --format "{{.Repository}}:{{.Tag}}" | grep "frostgrid-valkey:$IMAGE_VERSION" >/dev/null; then
         VALKEY_IMAGE="frostgrid-valkey:$IMAGE_VERSION"
     else
-        log_warning "frostgrid-valkey:$IMAGE_VERSION not found, using docker.io/valkey/valkey:8.1-trixie"
-        VALKEY_IMAGE="docker.io/valkey/valkey:8.1-trixie"
+        log_error "frostgrid-valkey:$IMAGE_VERSION not found and no fallback available"
+        log_info "Check that version $IMAGE_VERSION exists in $REGISTRY and that the registry login can read it."
+        exit 1
     fi
     
     # Ensure Valkey volume permissions are correct before container creation
